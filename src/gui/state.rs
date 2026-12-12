@@ -75,6 +75,8 @@ pub enum Event {
     SteamVrLogs(Vec<pico_connect_linux::vr::steamvr_logs::SteamVrLogSource>),
     Displays(Vec<DisplayInfo>),
     Toast(String, bool),
+    /// A SteamVR / Steam restart finished: message, success.
+    SteamRestarted(String, bool),
 }
 
 pub struct Toast {
@@ -132,6 +134,10 @@ pub struct Gui {
     pub steamvr_inflight: bool,
     /// A refresh was requested while a poll was running: poll again once it finishes.
     pub steamvr_repoll: bool,
+    /// A SteamVR or Steam restart is running.
+    pub steam_restarting: bool,
+    /// When "Restart Steam" was pressed once; a second press within a few seconds confirms.
+    pub steam_restart_armed_at: Option<f64>,
     pub last_steamvr_poll: f64,
 
     /// Settings as last written to disk, and when the current ones started to differ.
@@ -190,6 +196,8 @@ impl Gui {
             steamvr_log_source: 0,
             steamvr_inflight: false,
             steamvr_repoll: false,
+            steam_restarting: false,
+            steam_restart_armed_at: None,
             last_steamvr_poll: -10.0,
             saved_settings: None,
             settings_dirty_since: None,
