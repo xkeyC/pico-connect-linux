@@ -43,3 +43,16 @@ DISCLAIMER & TRADEMARK NOTICE (AGPL-3.0 Section 7 Supplemental Notice)
    依据 GNU AGPLv3 协议（详见 `LICENSE`）第 15、16 条，本软件按“现状”
    （AS IS）提供，不附带任何明示或暗示的担保；使用本软件产生的全部风险由
    使用者自行承担。
+
+-----------------------------------------------------------------------
+
+THIRD-PARTY CODE
+=======================================================================
+
+The pucker-to-funnel blend in src/vr/vrcft.rs (`set_funnel_pucker`) is
+adapted from:
+
+  FGB PICOSpaceProModule — https://github.com/Aqamoe/FGB-PICOSpaceProModule
+  Copyright 2026 Aqamoe (光水)
+  Licensed under the Apache License, Version 2.0
+  (https://www.apache.org/licenses/LICENSE-2.0).
