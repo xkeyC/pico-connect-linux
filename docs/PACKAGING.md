@@ -1,18 +1,22 @@
 # Packaging & Releases
 
-Every build of `main`, every pull request and every `v*` tag runs [`.github/workflows/build.yml`](../.github/workflows/build.yml):
+Pull requests, manual runs (Actions → Build → Run workflow) and `v*` tags run [`.github/workflows/build.yml`](../.github/workflows/build.yml):
 
 1. **Generic tarball** — built on Ubuntu 22.04 (needs glibc ≥ 2.35) by [`packaging/build-release.sh`](../packaging/build-release.sh).
    [`packaging/ci/check-binaries.sh`](../packaging/ci/check-binaries.sh) rejects binaries that need a newer glibc, carry an
    RPATH, or have unresolved libraries.
 2. **Distro packages** — `.deb`, `.rpm` and Arch `.pkg.tar.zst`, all made from the unpacked tarball by [`packaging/nfpm-package.sh`](../packaging/nfpm-package.sh) with
    [nfpm](https://nfpm.goreleaser.com/) and [`packaging/nfpm.yaml`](../packaging/nfpm.yaml) (dependencies per distro family).
-3. **Install tests** — each package is installed with its dependencies on Ubuntu 22.04/24.04, Debian 12/13, Fedora and
-   Arch, then started.
+3. **Install tests** — each package is installed with its dependencies on Ubuntu 22.04/24.04, Debian 12/13, Fedora,
+   openSUSE Tumbleweed/Leap 16 and Arch, then started.
 4. **Nix** — [`nix/pico-connect-linux-bin.nix`](../nix/pico-connect-linux-bin.nix) wraps the tarball from step 1.
 5. **Tag `vX.Y.Z`** — a draft GitHub release with all of the above and `SHA256SUMS`.
 
-Unit tests (`cargo test` and the C++ driver tests) run separately in [`.github/workflows/test.yml`](../.github/workflows/test.yml).
+The packages of a PR or manual run are on the run's summary page as artifacts `pico-connect-linux-deb`, `-rpm`,
+`-arch` and `-tarball`.
+
+Unit tests (`cargo test` and the C++ driver tests) run on every push to any branch and on pull requests, in
+[`.github/workflows/test.yml`](../.github/workflows/test.yml).
 
 ## Tarball layout
 
@@ -36,13 +40,17 @@ rules, uinput autoload and firewalld service. `--uninstall` removes them again.
 
 ## Packages
 
-| Family | File | Notes |
+| Distribution | Package | Notes |
 |---|---|---|
-| Debian / Ubuntu | `pico-connect-linux_<ver>_amd64.deb` | Ubuntu 22.04+, Debian 12+ |
-| Fedora / RHEL | `pico-connect-linux-<ver>.x86_64.rpm` | NVENC needs RPM Fusion's `gstreamer1-plugins-bad-freeworld` |
-| Arch | `pico-connect-linux-<ver>-x86_64.pkg.tar.zst` | AUR: [`packaging/arch/PKGBUILD`](../packaging/arch/PKGBUILD) (`pico-connect-linux-bin`) |
-| Any | `pico-connect-linux-<ver>-x86_64.tar.gz` | `install.sh` |
-| Nix | `.#pico-connect-linux-bin` | release wrapper; `.#pico-connect-linux` builds from source |
+| Ubuntu 22.04+, Debian 12+, Mint, Pop!_OS, Zorin | `pico-connect-linux_<ver>_amd64.deb` | `sudo apt install ./pico-connect-linux_*.deb` |
+| Fedora | `pico-connect-linux-<ver>.x86_64.rpm` | `sudo dnf install ./…rpm`; NVENC needs RPM Fusion's `gstreamer1-plugins-bad-freeworld` |
+| Fedora Atomic, Bazzite | same `.rpm` | `rpm-ostree install ./…rpm`, then reboot |
+| openSUSE Tumbleweed, Leap 16 | same `.rpm` | `sudo zypper install --allow-unsigned-rpm ./…rpm` |
+| Arch, Manjaro, EndeavourOS, CachyOS | `pico-connect-linux-<ver>-x86_64.pkg.tar.zst` | `sudo pacman -U ./…zst`; AUR: [`packaging/arch/PKGBUILD`](../packaging/arch/PKGBUILD) (`pico-connect-linux-bin`) |
+| SteamOS and other glibc ≥ 2.35 systems | `pico-connect-linux-<ver>-x86_64.tar.gz` | `./install.sh` (per user, `~/.local`) |
+| NixOS | `.#pico-connect-linux-bin` | release wrapper; `.#pico-connect-linux` builds from source |
+
+musl-based distributions (Alpine, Void musl) are not supported.
 
 The packages install the udev rules and uinput autoload. On firewalld systems open the ports with
 `firewall-cmd --permanent --add-service=pico-connect-linux && firewall-cmd --reload`; otherwise allow TCP `56137` and

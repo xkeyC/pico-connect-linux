@@ -1,11 +1,11 @@
 name: Build
 
-# Every push/PR: the generic tarball, the .deb/.rpm/Arch packages made from it, install tests on
-# each distro family and the Nix release wrapper. A `v*` tag also creates a draft GitHub release with all
-# of them attached.
+# Pull requests, manual runs and `v*` tags: the generic tarball, the .deb/.rpm/Arch packages made
+# from it, install tests per distro family and the Nix release wrapper. Each package format is
+# uploaded as its own artifact (pico-connect-linux-{tarball,deb,rpm,arch}) for testing a PR build;
+# a `v*` tag also creates a draft GitHub release with all of them attached.
 on:
   push:
-    branches: ["**"]
     tags: ["v*"]
   pull_request:
   workflow_dispatch:
@@ -52,7 +52,7 @@ jobs:
         run: bash packaging/ci/check-binaries.sh "dist/${{ steps.version.outputs.name }}"
       - uses: actions/upload-artifact@v7
         with:
-          name: tarball
+          name: pico-connect-linux-tarball
           path: |
             dist/*.tar.gz
             dist/*.tar.gz.sha256
@@ -67,7 +67,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
-          name: tarball
+          name: pico-connect-linux-tarball
           path: dist
       - name: Install nfpm
         run: |
@@ -82,8 +82,18 @@ jobs:
           ls -l out
       - uses: actions/upload-artifact@v7
         with:
-          name: packages
-          path: out/*
+          name: pico-connect-linux-deb
+          path: out/*.deb
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        with:
+          name: pico-connect-linux-rpm
+          path: out/*.rpm
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        with:
+          name: pico-connect-linux-arch
+          path: out/*.pkg.tar.zst
           if-no-files-found: error
 
   install-test:
@@ -100,12 +110,14 @@ jobs:
           - { image: "debian:12", kind: deb }
           - { image: "debian:13", kind: deb }
           - { image: "fedora:latest", kind: rpm }
+          - { image: "opensuse/tumbleweed:latest", kind: suse }
+          - { image: "opensuse/leap:16.0", kind: suse }
           - { image: "archlinux:latest", kind: arch }
     container: ${{ matrix.image }}
     steps:
       - uses: actions/download-artifact@v8
         with:
-          name: packages
+          name: pico-connect-linux-${{ matrix.kind == 'suse' && 'rpm' || matrix.kind }}
           path: pkgs
       - name: Install package with its dependencies
         shell: bash
@@ -117,6 +129,8 @@ jobs:
               DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ./pkgs/*.deb ;;
             rpm)
               dnf install -y --setopt=install_weak_deps=False ./pkgs/*.rpm ;;
+            suse)
+              zypper --non-interactive install --allow-unsigned-rpm --no-recommends ./pkgs/*.rpm ;;
             arch)
               pacman -Syu --noconfirm
               pacman -U --noconfirm ./pkgs/*.pkg.tar.zst ;;
@@ -127,7 +141,7 @@ jobs:
           set -euxo pipefail
           pico-connect-linux --help >/dev/null
           for f in /usr/bin/pico-connect-linux /usr/bin/pico-connect-gui /usr/lib/pico-connect-linux/*.so; do
-            if ldd "$f" | grep 'not found'; then echo "::error::$f has unresolved libraries"; exit 1; fi
+            if /lib64/ld-linux-x86-64.so.2 --list "$f" | grep 'not found'; then echo "::error::$f has unresolved libraries"; exit 1; fi
           done
           test -f /usr/lib/udev/rules.d/70-pico-connect-linux.rules
           test -f /usr/share/applications/pico-connect-gui.desktop
@@ -142,7 +156,7 @@ jobs:
       - uses: cachix/install-nix-action@v32
       - uses: actions/download-artifact@v8
         with:
-          name: tarball
+          name: pico-connect-linux-tarball
           path: dist
       - name: Wrap the CI tarball with nix/pico-connect-linux-bin.nix
         run: |

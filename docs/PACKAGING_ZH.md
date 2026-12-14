@@ -1,16 +1,18 @@
 # 打包与发布
 
-`main` 的每次推送、每个 PR 和每个 `v*` 标签都会运行 [`.github/workflows/build.yml`](../.github/workflows/build.yml)：
+PR、手动运行（Actions → Build → Run workflow）和 `v*` 标签会运行 [`.github/workflows/build.yml`](../.github/workflows/build.yml)：
 
 1. **通用 tarball**：在 Ubuntu 22.04 上由 [`packaging/build-release.sh`](../packaging/build-release.sh) 构建（要求 glibc ≥ 2.35）。
    [`packaging/ci/check-binaries.sh`](../packaging/ci/check-binaries.sh) 会拒绝需要更新 glibc、带 RPATH 或有未解析库的文件。
 2. **发行版包**：`.deb`、`.rpm` 和 Arch 的 `.pkg.tar.zst`，都由解开的 tarball 经 [nfpm](https://nfpm.goreleaser.com/) 和
    [`packaging/nfpm.yaml`](../packaging/nfpm.yaml)（按发行版写依赖）生成。
-3. **安装测试**：在 Ubuntu 22.04/24.04、Debian 12/13、Fedora、Arch 上连同依赖安装并启动。
+3. **安装测试**：在 Ubuntu 22.04/24.04、Debian 12/13、Fedora、openSUSE Tumbleweed/Leap 16、Arch 上连同依赖安装并启动。
 4. **Nix**：用 [`nix/pico-connect-linux-bin.nix`](../nix/pico-connect-linux-bin.nix) 包装第 1 步的 tarball。
 5. **打 `vX.Y.Z` 标签**：创建一个草稿 GitHub release，附带以上所有文件和 `SHA256SUMS`。
 
-单元测试（`cargo test` 和 C++ 驱动测试）在 [`.github/workflows/test.yml`](../.github/workflows/test.yml) 中单独运行。
+PR 或手动运行产出的包在该次运行的摘要页里，artifact 名为 `pico-connect-linux-deb`、`-rpm`、`-arch`、`-tarball`。
+
+单元测试（`cargo test` 和 C++ 驱动测试）在推送任意分支和 PR 时运行，见 [`.github/workflows/test.yml`](../.github/workflows/test.yml)。
 
 ## Tarball 结构
 
@@ -34,13 +36,17 @@ GUI 会把驱动复制到 SteamVR 并注册。
 
 ## 各发行版的包
 
-| 系列 | 文件 | 说明 |
+| 发行版 | 包 | 说明 |
 |---|---|---|
-| Debian / Ubuntu | `pico-connect-linux_<ver>_amd64.deb` | Ubuntu 22.04+、Debian 12+ |
-| Fedora / RHEL | `pico-connect-linux-<ver>.x86_64.rpm` | NVENC 需要 RPM Fusion 的 `gstreamer1-plugins-bad-freeworld` |
-| Arch | `pico-connect-linux-<ver>-x86_64.pkg.tar.zst` | AUR 用 [`packaging/arch/PKGBUILD`](../packaging/arch/PKGBUILD)（`pico-connect-linux-bin`） |
-| 通用 | `pico-connect-linux-<ver>-x86_64.tar.gz` | `install.sh` |
-| Nix | `.#pico-connect-linux-bin` | release 包装器；`.#pico-connect-linux` 是源码构建 |
+| Ubuntu 22.04+、Debian 12+、Mint、Pop!_OS、Zorin | `pico-connect-linux_<ver>_amd64.deb` | `sudo apt install ./pico-connect-linux_*.deb` |
+| Fedora | `pico-connect-linux-<ver>.x86_64.rpm` | `sudo dnf install ./…rpm`；NVENC 需要 RPM Fusion 的 `gstreamer1-plugins-bad-freeworld` |
+| Fedora Atomic、Bazzite | 同一个 `.rpm` | `rpm-ostree install ./…rpm` 后重启 |
+| openSUSE Tumbleweed、Leap 16 | 同一个 `.rpm` | `sudo zypper install --allow-unsigned-rpm ./…rpm` |
+| Arch、Manjaro、EndeavourOS、CachyOS | `pico-connect-linux-<ver>-x86_64.pkg.tar.zst` | `sudo pacman -U ./…zst`；AUR 用 [`packaging/arch/PKGBUILD`](../packaging/arch/PKGBUILD)（`pico-connect-linux-bin`） |
+| SteamOS 及其他 glibc ≥ 2.35 的系统 | `pico-connect-linux-<ver>-x86_64.tar.gz` | `./install.sh`（按用户装到 `~/.local`） |
+| NixOS | `.#pico-connect-linux-bin` | release 包装器；`.#pico-connect-linux` 是源码构建 |
+
+不支持基于 musl 的发行版（Alpine、Void musl）。
 
 各包会装上 udev 规则和 uinput 自动加载。用 firewalld 的系统执行
 `firewall-cmd --permanent --add-service=pico-connect-linux && firewall-cmd --reload` 开放端口；其他情况放行 TCP `56137` 和
