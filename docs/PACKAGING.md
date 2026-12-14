@@ -9,8 +9,7 @@ Every build of `main`, every pull request and every `v*` tag runs [`.github/work
    [nfpm](https://nfpm.goreleaser.com/) and [`packaging/nfpm.yaml`](../packaging/nfpm.yaml) (dependencies per distro family).
 3. **Install tests** — each package is installed with its dependencies on Ubuntu 22.04/24.04, Debian 12/13, Fedora and
    Arch, then started.
-4. **Nix** — the flake's source build (in parallel from the start), and [`nix/pico-connect-linux-bin.nix`](../nix/pico-connect-linux-bin.nix) wrapping
-   the tarball from step 1.
+4. **Nix** — [`nix/pico-connect-linux-bin.nix`](../nix/pico-connect-linux-bin.nix) wraps the tarball from step 1.
 5. **Tag `vX.Y.Z`** — a draft GitHub release with all of the above and `SHA256SUMS`.
 
 Unit tests (`cargo test` and the C++ driver tests) run separately in [`.github/workflows/test.yml`](../.github/workflows/test.yml).

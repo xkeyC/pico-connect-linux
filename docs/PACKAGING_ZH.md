@@ -7,7 +7,7 @@
 2. **发行版包**：`.deb`、`.rpm` 和 Arch 的 `.pkg.tar.zst`，都由解开的 tarball 经 [nfpm](https://nfpm.goreleaser.com/) 和
    [`packaging/nfpm.yaml`](../packaging/nfpm.yaml)（按发行版写依赖）生成。
 3. **安装测试**：在 Ubuntu 22.04/24.04、Debian 12/13、Fedora、Arch 上连同依赖安装并启动。
-4. **Nix**：flake 的源码构建（从一开始就并行），以及用 [`nix/pico-connect-linux-bin.nix`](../nix/pico-connect-linux-bin.nix) 包装第 1 步的 tarball。
+4. **Nix**：用 [`nix/pico-connect-linux-bin.nix`](../nix/pico-connect-linux-bin.nix) 包装第 1 步的 tarball。
 5. **打 `vX.Y.Z` 标签**：创建一个草稿 GitHub release，附带以上所有文件和 `SHA256SUMS`。
 
 单元测试（`cargo test` 和 C++ 驱动测试）在 [`.github/workflows/test.yml`](../.github/workflows/test.yml) 中单独运行。

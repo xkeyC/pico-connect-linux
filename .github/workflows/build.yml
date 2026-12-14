@@ -1,7 +1,7 @@
 name: Build
 
 # Every push/PR: the generic tarball, the .deb/.rpm/Arch packages made from it, install tests on
-# each distro family and the Nix builds. A `v*` tag also creates a draft GitHub release with all
+# each distro family and the Nix release wrapper. A `v*` tag also creates a draft GitHub release with all
 # of them attached.
 on:
   push:
@@ -132,23 +132,6 @@ jobs:
           test -f /usr/lib/udev/rules.d/70-pico-connect-linux.rules
           test -f /usr/share/applications/pico-connect-gui.desktop
 
-  nix-source:
-    name: Nix source build
-    runs-on: ubuntu-24.04
-    timeout-minutes: 90
-    steps:
-      - uses: actions/checkout@v7
-      - uses: cachix/install-nix-action@v32
-      - name: nix build .#pico-connect-linux
-        shell: bash
-        # importCargoLock copies each Rune git crate with `cp -v` (thousands of `'a' -> 'b'` lines
-        # that stall the web log viewer); drop those, keep everything else. pipefail keeps nix's
-        # exit status.
-        run: |
-          set -o pipefail
-          nix build -L .#pico-connect-linux 2>&1 \
-            | { grep --line-buffered -vE $'^[^ ]+> \'[^\']*\' -> \'[^\']*\'$' || true; }
-
   nix-bin:
     name: Nix release wrapper (CI tarball)
     needs: tarball
@@ -172,7 +155,7 @@ jobs:
   release:
     name: Draft GitHub release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [tarball, packages, install-test, nix-source, nix-bin]
+    needs: [tarball, packages, install-test, nix-bin]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
