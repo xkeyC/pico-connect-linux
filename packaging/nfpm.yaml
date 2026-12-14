@@ -1,8 +1,9 @@
 # One description for the Debian/Ubuntu (.deb), Fedora/openSUSE (.rpm) and Arch (.pkg.tar.zst)
 # packages, all made from the unpacked release tarball (packaging/build-release.sh):
 #
-#   VERSION=0.1.0 STAGE=dist/pico-connect-linux-0.1.0-x86_64 \
-#     nfpm package -f packaging/nfpm.yaml -p deb -t dist/
+#   packaging/nfpm-package.sh dist/pico-connect-linux-0.1.0-x86_64 0.1.0 dist/ [deb rpm archlinux]
+#
+# ${STAGE}, ${VERSION} and ${ROOT} (the repository) are filled in by that script with envsubst.
 #
 # Binaries are built on Ubuntu 22.04, so every package needs glibc >= 2.35.
 name: pico-connect-linux
@@ -51,7 +52,7 @@ contents:
     dst: /usr/share/licenses/pico-connect-linux/
 
 scripts:
-  postinstall: packaging/linux/postinstall.sh
+  postinstall: ${ROOT}/packaging/linux/postinstall.sh
 
 overrides:
   deb:

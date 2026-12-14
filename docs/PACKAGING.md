@@ -5,7 +5,7 @@ Every build of `main`, every pull request and every `v*` tag runs [`.github/work
 1. **Generic tarball** — built on Ubuntu 22.04 (needs glibc ≥ 2.35) by [`packaging/build-release.sh`](../packaging/build-release.sh).
    [`packaging/ci/check-binaries.sh`](../packaging/ci/check-binaries.sh) rejects binaries that need a newer glibc, carry an
    RPATH, or have unresolved libraries.
-2. **Distro packages** — `.deb`, `.rpm` and Arch `.pkg.tar.zst`, all made from the unpacked tarball with
+2. **Distro packages** — `.deb`, `.rpm` and Arch `.pkg.tar.zst`, all made from the unpacked tarball by [`packaging/nfpm-package.sh`](../packaging/nfpm-package.sh) with
    [nfpm](https://nfpm.goreleaser.com/) and [`packaging/nfpm.yaml`](../packaging/nfpm.yaml) (dependencies per distro family).
 3. **Install tests** — each package is installed with its dependencies on Ubuntu 22.04/24.04, Debian 12/13, Fedora and
    Arch, then started.
@@ -53,8 +53,7 @@ UDP `5353`, `61375`, `61537`, `61735`.
 
 ```bash
 packaging/build-release.sh 0.1.0                      # dist/pico-connect-linux-0.1.0-x86_64.tar.gz
-VERSION=0.1.0 STAGE=dist/pico-connect-linux-0.1.0-x86_64 \
-  nfpm package -f packaging/nfpm.yaml -p deb -t dist/  # or -p rpm / -p archlinux
+packaging/nfpm-package.sh dist/pico-connect-linux-0.1.0-x86_64 0.1.0 dist/   # needs nfpm, envsubst
 ```
 
 For a release-compatible build (glibc 2.35), run it in `ubuntu:22.04` after

@@ -75,16 +75,10 @@ jobs:
             "https://github.com/goreleaser/nfpm/releases/download/v${NFPM_VERSION}/nfpm_${NFPM_VERSION}_amd64.deb"
           sudo dpkg -i /tmp/nfpm.deb
       - name: Package
-        env:
-          VERSION: ${{ needs.tarball.outputs.version }}
-          STAGE: dist/${{ needs.tarball.outputs.name }}
         run: |
           set -euo pipefail
           tar -C dist -xzf "dist/${{ needs.tarball.outputs.name }}.tar.gz"
-          mkdir -p out
-          for p in deb rpm archlinux; do
-            nfpm package -f packaging/nfpm.yaml -p "$p" -t out/
-          done
+          bash packaging/nfpm-package.sh "dist/${{ needs.tarball.outputs.name }}" "${{ needs.tarball.outputs.version }}" out
           ls -l out
       - uses: actions/upload-artifact@v7
         with:

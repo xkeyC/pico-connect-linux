@@ -50,8 +50,7 @@ UDP `5353`、`61375`、`61537`、`61735`。
 
 ```bash
 packaging/build-release.sh 0.1.0                      # dist/pico-connect-linux-0.1.0-x86_64.tar.gz
-VERSION=0.1.0 STAGE=dist/pico-connect-linux-0.1.0-x86_64 \
-  nfpm package -f packaging/nfpm.yaml -p deb -t dist/  # 或 -p rpm / -p archlinux
+packaging/nfpm-package.sh dist/pico-connect-linux-0.1.0-x86_64 0.1.0 dist/   # 需要 nfpm、envsubst
 ```
 
 要和 release 一样兼容（glibc 2.35），在 `ubuntu:22.04` 里先运行
