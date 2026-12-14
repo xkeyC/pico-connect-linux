@@ -93,7 +93,7 @@ overrides:
       - libgstvideo-1.0.so.0()(64bit)
       - (gstreamer1-plugins-base or gstreamer-plugins-base)
       - (gstreamer1-plugins-good or gstreamer-plugins-good)
-      # NVENC (nvcodec): Fedora needs RPM Fusion's gstreamer1-plugins-bad-freeworld.
+      # Both ship nvcodec (NVENC, CUDA upload/scaling).
       - (gstreamer1-plugins-bad-free or gstreamer-plugins-bad)
       - (pipewire-gstreamer or gstreamer-plugin-pipewire)
       - libxkbcommon.so.0()(64bit)

@@ -4,10 +4,17 @@ name: Build
 # from it, install tests per distro family and the Nix release wrapper. Each package format is
 # uploaded as its own artifact (pico-connect-linux-{tarball,deb,rpm,arch}) for testing a PR build;
 # a `v*` tag also creates a draft GitHub release with all of them attached.
+# Pull requests that only touch documentation are skipped (tags always build).
 on:
   push:
     tags: ["v*"]
   pull_request:
+    paths-ignore:
+      - "**.md"
+      - "docs/**"
+      - "LICENSE"
+      - "LICENSES/**"
+      - "NOTICE"
   workflow_dispatch:
 
 concurrency:

@@ -43,7 +43,7 @@ rules, uinput autoload and firewalld service. `--uninstall` removes them again.
 | Distribution | Package | Notes |
 |---|---|---|
 | Ubuntu 22.04+, Debian 12+, Mint, Pop!_OS, Zorin | `pico-connect-linux_<ver>_amd64.deb` | `sudo apt install ./pico-connect-linux_*.deb` |
-| Fedora | `pico-connect-linux-<ver>.x86_64.rpm` | `sudo dnf install ./…rpm`; NVENC needs RPM Fusion's `gstreamer1-plugins-bad-freeworld` |
+| Fedora | `pico-connect-linux-<ver>.x86_64.rpm` | `sudo dnf install ./…rpm` |
 | Fedora Atomic, Bazzite | same `.rpm` | `rpm-ostree install ./…rpm`, then reboot |
 | openSUSE Tumbleweed, Leap 16 | same `.rpm` | `sudo zypper install --allow-unsigned-rpm ./…rpm` |
 | Arch, Manjaro, EndeavourOS, CachyOS | `pico-connect-linux-<ver>-x86_64.pkg.tar.zst` | `sudo pacman -U ./…zst`; AUR: [`packaging/arch/PKGBUILD`](../packaging/arch/PKGBUILD) (`pico-connect-linux-bin`) |
@@ -51,6 +51,12 @@ rules, uinput autoload and firewalld service. `--uninstall` removes them again.
 | NixOS | `.#pico-connect-linux-bin` | release wrapper; `.#pico-connect-linux` builds from source |
 
 musl-based distributions (Alpine, Void musl) are not supported.
+
+**NVIDIA:** no package depends on NVIDIA libraries. The SteamVR driver loads NVENC (`libnvidia-encode.so.1`,
+`libcuda.so.1`) from the installed NVIDIA driver at runtime, and desktop streaming uses GStreamer's `nvcodec`, which
+every supported distro ships in its gst-plugins-bad package. GPU scaling of NVENC desktop streams (`cudaconvertscale`)
+also needs NVRTC from the CUDA toolkit; without it the frames are scaled on the CPU and still encoded on the GPU. On
+Nix, `.#pico-connect-linux-bin-cuda` includes NVRTC.
 
 The packages install the udev rules and uinput autoload. On firewalld systems open the ports with
 `firewall-cmd --permanent --add-service=pico-connect-linux && firewall-cmd --reload`; otherwise allow TCP `56137` and

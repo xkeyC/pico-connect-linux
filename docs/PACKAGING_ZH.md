@@ -39,7 +39,7 @@ GUI 会把驱动复制到 SteamVR 并注册。
 | 发行版 | 包 | 说明 |
 |---|---|---|
 | Ubuntu 22.04+、Debian 12+、Mint、Pop!_OS、Zorin | `pico-connect-linux_<ver>_amd64.deb` | `sudo apt install ./pico-connect-linux_*.deb` |
-| Fedora | `pico-connect-linux-<ver>.x86_64.rpm` | `sudo dnf install ./…rpm`；NVENC 需要 RPM Fusion 的 `gstreamer1-plugins-bad-freeworld` |
+| Fedora | `pico-connect-linux-<ver>.x86_64.rpm` | `sudo dnf install ./…rpm` |
 | Fedora Atomic、Bazzite | 同一个 `.rpm` | `rpm-ostree install ./…rpm` 后重启 |
 | openSUSE Tumbleweed、Leap 16 | 同一个 `.rpm` | `sudo zypper install --allow-unsigned-rpm ./…rpm` |
 | Arch、Manjaro、EndeavourOS、CachyOS | `pico-connect-linux-<ver>-x86_64.pkg.tar.zst` | `sudo pacman -U ./…zst`；AUR 用 [`packaging/arch/PKGBUILD`](../packaging/arch/PKGBUILD)（`pico-connect-linux-bin`） |
@@ -47,6 +47,11 @@ GUI 会把驱动复制到 SteamVR 并注册。
 | NixOS | `.#pico-connect-linux-bin` | release 包装器；`.#pico-connect-linux` 是源码构建 |
 
 不支持基于 musl 的发行版（Alpine、Void musl）。
+
+**NVIDIA：** 各包都不依赖 NVIDIA 的库。SteamVR 驱动运行时从已安装的 NVIDIA 驱动加载 NVENC（`libnvidia-encode.so.1`、
+`libcuda.so.1`）；桌面串流用 GStreamer 的 `nvcodec`，所有支持的发行版的 bad 插件包里都带有它。桌面串流的 GPU 缩放
+（`cudaconvertscale`）还需要 CUDA 工具包里的 NVRTC，没有时改在 CPU 上缩放，编码仍在 GPU 上进行。Nix 的
+`.#pico-connect-linux-bin-cuda` 自带 NVRTC。
 
 各包会装上 udev 规则和 uinput 自动加载。用 firewalld 的系统执行
 `firewall-cmd --permanent --add-service=pico-connect-linux && firewall-cmd --reload` 开放端口；其他情况放行 TCP `56137` 和

@@ -1,9 +1,17 @@
 name: Test
 
+# Changes that only touch documentation do not run CI.
 on:
   push:
     branches: ["**"]
+    paths-ignore: &docs
+      - "**.md"
+      - "docs/**"
+      - "LICENSE"
+      - "LICENSES/**"
+      - "NOTICE"
   pull_request:
+    paths-ignore: *docs
   workflow_dispatch:
 
 concurrency:
