@@ -1,6 +1,8 @@
 name: Test
 
-# Changes that only touch documentation do not run CI.
+# Changes that only touch documentation do not run CI. Branches of this repository are tested on
+# push; the pull_request trigger only covers forks (whose pushes do not run here), so a PR from a
+# branch here is not tested twice.
 on:
   push:
     branches: ["**"]
@@ -25,6 +27,7 @@ env:
 jobs:
   rust:
     name: Rust unit & integration tests
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     # The release baseline: tests link against the same libraries the packages are built with.
@@ -40,6 +43,7 @@ jobs:
 
   driver:
     name: SteamVR driver build & C++ tests
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     container: ubuntu:22.04
