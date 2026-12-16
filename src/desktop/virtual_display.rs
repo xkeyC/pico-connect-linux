@@ -167,10 +167,8 @@ impl VirtualDisplayManager {
                 .map(|m| (m.width, m.height))
                 .unwrap_or((width as i32, height as i32));
             let (ox, oy) = mon.as_ref().map(|m| (m.x, m.y)).unwrap_or((1920, 0));
-            let scale = mon
-                .as_ref()
-                .map(|m| if m.scale > 0.0 { m.scale } else { 1.0 })
-                .unwrap_or(1.0);
+            // Physical pixels: the headset multiplies by `scale`, so keep it 1.0.
+            let scale = 1.0;
             let info = DisplayInfo {
                 display_id: display_id.clone(),
                 display_type: DisplayType::KDisplayTypePicoVirtual as i32,

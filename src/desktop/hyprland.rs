@@ -63,12 +63,13 @@ impl Monitor {
         }
     }
 
-    pub fn rotation_clockwise_degree(&self) -> i32 {
-        match self.transform % 4 {
-            1 => 270,
-            2 => 180,
-            3 => 90,
-            _ => 0,
+    /// Mode size after the output transform, i.e. the size of the upright captured stream
+    /// (capture rotates via [`output_transform`]).
+    pub fn upright_size(&self) -> (i32, i32) {
+        if self.transform % 2 != 0 {
+            (self.height, self.width)
+        } else {
+            (self.width, self.height)
         }
     }
 
@@ -117,17 +118,21 @@ pub(super) fn detect_displays() -> Option<Vec<DisplayInfo>> {
             return None;
         }
     };
-    let mut displays = Vec::new();
-    for (idx, m) in monitors
+    let physical: Vec<Monitor> = monitors
         .into_iter()
         .filter(|m| !m.disabled && !m.name.starts_with(VIRTUAL_PREFIX))
-        .enumerate()
-    {
-        let scale = if m.scale > 0.0 { m.scale } else { 1.0 };
+        .collect();
+    // Exactly one main display: the focused monitor, else the first one.
+    let main_idx = physical.iter().position(|m| m.focused).unwrap_or(0);
+    let mut displays = Vec::new();
+    for (idx, m) in physical.into_iter().enumerate() {
+        let (w, h) = m.upright_size();
+        // Sizes are already physical pixels and the headset multiplies them by `scale`,
+        // so advertise 1.0 like the other backends (a 2x HiDPI monitor would otherwise double).
         let res = Resolution {
-            width: m.width.max(1) as f32,
-            height: m.height.max(1) as f32,
-            scale,
+            width: w.max(1) as f32,
+            height: h.max(1) as f32,
+            scale: 1.0,
         };
         let hz = if m.refresh_rate > 1.0 {
             (m.refresh_rate * 1000.0).round() as i32
@@ -139,14 +144,15 @@ pub(super) fn detect_displays() -> Option<Vec<DisplayInfo>> {
             display_type: DisplayType::KDisplayTypePhysical as i32,
             display_name: m.name.clone(),
             refresh_rate_khz: hz,
-            main_display: m.focused || idx == 0,
+            main_display: idx == main_idx,
             connected: true,
             capturable: Some(true),
             origin_x: m.x as f32,
             origin_y: m.y as f32,
-            current_resolution: Some(res.clone()),
+            current_resolution: Some(res),
             resolution_list: vec![res],
-            rotation_clockwise_degree: m.rotation_clockwise_degree(),
+            // The captured stream is already rotated upright.
+            rotation_clockwise_degree: 0,
         });
     }
     if displays.is_empty() {
@@ -200,6 +206,11 @@ pub(super) fn create_headless_output(
         }
         None => (default_width, default_height, 1.0),
     };
+
+    // A previous run that crashed may have left this output behind; creating it again fails.
+    if existing.iter().any(|m| m.name == name) {
+        remove_headless_output(name);
+    }
 
     let out = Command::new("hyprctl")
         .args(["output", "create", "headless", name])
@@ -280,5 +291,27 @@ pub(super) fn remove_headless_output(name: &str) {
         Err(e) => {
             warn!(output = name, "failed to invoke hyprctl output remove: {e}");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_hyprctl_monitors_and_rotates_size() {
+        let json = r#"[
+            {"name":"eDP-1","width":2560,"height":1600,"refreshRate":165.0,"x":0,"y":0,
+             "scale":1.6,"transform":0,"disabled":false,"focused":false},
+            {"name":"DP-2","width":2560,"height":1440,"refreshRate":59.951,"x":1600,"y":0,
+             "scale":1.0,"transform":1,"disabled":false,"focused":true}
+        ]"#;
+        let m: Vec<Monitor> = serde_json::from_str(json).unwrap();
+        assert_eq!(m[0].upright_size(), (2560, 1600));
+        assert_eq!(m[1].upright_size(), (1440, 2560));
+        assert_eq!(m[1].transform_name(), "90");
+        let r = m[0].logical_rect();
+        assert_eq!((r.width, r.height), (1600, 1000));
+        assert_eq!(internal_monitor(&m).unwrap().name, "eDP-1");
     }
 }
