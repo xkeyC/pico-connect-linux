@@ -12,10 +12,10 @@ use pico_connect_linux::proto::ps_rpc::pico_connect::{
     ChangeHalfFrameRateFlagEvent, ConnectToExternalDeviceRequest, ConnectToExternalDeviceResponse,
     GetSteamVrStateRequest, GetSteamVrStateResponse, InitializeSteamVrDriverRequest,
     InitializeSteamVrDriverResponse, PchActiveEvent, PchEnableEvent, PchRequestEvent,
-    PicoConnectStateType, ResetConnectPermissionEvent, SetStreamingSessionParamRequest,
-    StartDisplayDetectRequest, StartDisplayDetectResponse, StartDisplayStreamingRequest,
-    StartDisplayStreamingResponse, StartSteamVrStreamingRequest, StartSteamVrStreamingResponse,
-    SteamVrState, StreamingContentType,
+    PchWindowMapEvent, PicoConnectStateType, ResetConnectPermissionEvent,
+    SetStreamingSessionParamRequest, StartDisplayDetectRequest, StartDisplayDetectResponse,
+    StartDisplayStreamingRequest, StartDisplayStreamingResponse, StartSteamVrStreamingRequest,
+    StartSteamVrStreamingResponse, SteamVrState, StreamingContentType,
 };
 use pico_connect_linux::proto::ps_rpc::video_codec_config::VideoCodecType;
 use pico_connect_linux::proto::ps_rpc::{
@@ -74,7 +74,7 @@ async fn full_pico_connect_desktop_and_vr_handshake_e2e() {
             sharpen_rate: 80,
             gamma: 1.1,
             color_mode: "vivid".into(),
-            pch_enabled: true,
+            pch_enabled: false,
             package_type: PackageType::KDynamicExtension,
             vr_frame_source: VrFrameSource::TestScene,
             enable_face_tracking: true,
@@ -309,7 +309,7 @@ async fn full_pico_connect_desktop_and_vr_handshake_e2e() {
     assert!((cfg_json["game"]["sharpenRate"].as_f64().unwrap() - 0.80).abs() < 1e-6);
     assert_eq!(cfg_json["game"]["bitrateMbps"], 500);
     assert_eq!(cfg_json["game"]["faceTrackingMode"], 2);
-    assert_eq!(cfg_json["connect"]["autoKmReverseControl"], true);
+    assert_eq!(cfg_json["connect"]["autoKmReverseControl"], false);
     assert_eq!(cfg_json["audio"]["output"], "both");
     // Still in scanning/permission stage — not connected yet!
     assert!(runtime_status.read().unwrap().connected_peer.is_none());
@@ -358,6 +358,33 @@ async fn full_pico_connect_desktop_and_vr_handshake_e2e() {
     );
     let dr = StartDisplayDetectResponse::decode(em.contents.as_slice()).unwrap();
     assert!(!dr.display_infos.is_empty());
+
+    for display in &dr.display_infos {
+        let pkt = hmd_rx.recv().await.unwrap();
+        assert_eq!(pkt.channel, 1);
+        let em = EventMessage::decode(pkt.payload.as_ref()).unwrap();
+        assert_eq!(em.event_type, event_types::PCH_WINDOW_MAP.as_bytes());
+        let map = PchWindowMapEvent::decode(em.contents.as_slice()).unwrap();
+        assert_eq!(map.container_id, display.display_id);
+        assert_eq!(map.display_id, display.display_id);
+        assert!(!map.delete);
+        assert_eq!(map.desktop_origin_x, display.origin_x);
+        assert_eq!(map.desktop_origin_y, display.origin_y);
+        if let Some(resolution) = &display.current_resolution {
+            assert_eq!(map.desktop_width, resolution.width);
+            assert_eq!(map.desktop_height, resolution.height);
+        }
+    }
+
+    let pkt = hmd_rx.recv().await.unwrap();
+    assert_eq!(pkt.channel, 1);
+    let em = EventMessage::decode(pkt.payload.as_ref()).unwrap();
+    assert_eq!(em.event_type, event_types::PCH_ENABLE.as_bytes());
+    assert!(
+        !PchEnableEvent::decode(em.contents.as_slice())
+            .unwrap()
+            .enable
+    );
 
     let start_desk_em = make_event_message(
         event_types::START_DISPLAY_STREAMING_REQ,

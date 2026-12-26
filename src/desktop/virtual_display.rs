@@ -968,6 +968,11 @@ impl VirtualDisplayManager {
         self.shared.borrow().clone()
     }
 
+    #[cfg(test)]
+    pub(crate) fn set_shared_physical_for_test(&self, ids: Vec<String>) {
+        self.shared.send_replace(Some(ids));
+    }
+
     /// Notified whenever the set of shared physical monitors changes.
     pub fn subscribe_shared(&self) -> watch::Receiver<Option<Vec<String>>> {
         self.shared.subscribe()
