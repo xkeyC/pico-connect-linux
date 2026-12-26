@@ -2907,6 +2907,14 @@ impl PeerSession {
                         .send_switch_notify(event_types::PCH_WINDOW_MAP, &map_ev)
                         .await;
                 }
+                // Desktop detection can start after the runtime's enable event was sent.
+                let enable = self.cfg.pch_enabled;
+                if let Err(error) = self
+                    .send_switch_notify(event_types::PCH_ENABLE, &PchEnableEvent { enable })
+                    .await
+                {
+                    warn!(%error, "failed to synchronize PCH when opening the desktop");
+                }
             }
             event_types::STOP_DISPLAY_DETECT_REQ => {
                 let req = StopDisplayDetectRequest::decode(em.contents.as_slice())?;
