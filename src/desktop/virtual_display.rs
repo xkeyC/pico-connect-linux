@@ -7,7 +7,9 @@
 //! and capturable via PipeWire `node_id`) without any kernel modules or dummy HDMI plugs!
 
 use std::collections::HashMap;
+use std::io::Write;
 use std::os::fd::OwnedFd;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
@@ -19,6 +21,7 @@ use ashpd::desktop::screencast::{
     StartCastOptions,
 };
 use ashpd::desktop::{CreateSessionOptions, PersistMode, Session};
+use ashpd::zbus;
 use tokio::sync::{Mutex, Notify, broadcast, watch};
 use tracing::{info, warn};
 
@@ -69,6 +72,13 @@ pub struct ActiveVirtualDisplay {
     /// Hyprland headless output name (`pico-v1`, ...) to remove when this display closes.
     hyprland_output: Option<String>,
     wayfire_output: Option<HeadlessOutput>,
+    wayfire_portal_output: Option<HeadlessOutput>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum WayfireCapture {
+    Monitor,
+    Virtual,
 }
 
 /// What `reopen_physical` did about a failed physical-monitor ScreenCast session.
@@ -105,6 +115,19 @@ struct PhysicalPortalState {
     displays: Vec<DisplayInfo>,
 }
 
+enum WayfirePortalOutput {
+    /// The stream identified its output, but Wayfire IPC has not returned its ID yet.
+    Named(String),
+    Identified(HeadlessOutput),
+}
+
+struct WayfirePortalCleanup {
+    registry: Arc<OutputRegistry>,
+    session: Option<Arc<Session<Screencast>>>,
+    output: Option<WayfirePortalOutput>,
+    layout: Option<wayfire::PortalLayout>,
+}
+
 #[derive(Clone)]
 pub struct VirtualDisplayManager {
     inner: Arc<Mutex<HashMap<String, ActiveVirtualDisplay>>>,
@@ -115,6 +138,7 @@ pub struct VirtualDisplayManager {
     wayfire_capture: Arc<Mutex<()>>,
     wayfire_virtual_creation: Arc<Mutex<()>>,
     wayfire_outputs: Arc<RwLock<Option<Arc<OutputRegistry>>>>,
+    pending_wayfire_portal_cleanup: Arc<Mutex<HashMap<String, WayfirePortalCleanup>>>,
     portal_input: Option<(
         Arc<RwLock<RuntimeState>>,
         broadcast::Sender<TrackingControlCmd>,
@@ -136,6 +160,7 @@ impl Default for VirtualDisplayManager {
             wayfire_capture: Arc::new(Mutex::new(())),
             wayfire_virtual_creation: Arc::new(Mutex::new(())),
             wayfire_outputs: Arc::new(RwLock::new(None)),
+            pending_wayfire_portal_cleanup: Arc::new(Mutex::new(HashMap::new())),
             portal_input: None,
             shared: Arc::new(watch::channel(None).0),
             next_id: Arc::new(AtomicU64::new(1)),
@@ -174,6 +199,25 @@ fn save_restore_token(token: &str) {
         }
         let _ = std::fs::write(p, token);
     }
+}
+
+fn save_wayfire_virtual_token(path: &std::path::Path, token: &str) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let temp = path.with_extension(uuid::Uuid::new_v4().to_string());
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&temp)?;
+    let result = file
+        .write_all(token.as_bytes())
+        .and_then(|()| std::fs::rename(&temp, path));
+    if result.is_err() {
+        let _ = std::fs::remove_file(temp);
+    }
+    result.context("saving the Wayfire virtual restore token")
 }
 
 impl VirtualDisplayManager {
@@ -228,6 +272,14 @@ impl VirtualDisplayManager {
         let display_id = (1000 + idx).to_string();
         if wayfire::is_wayfire() {
             let _creation = self.wayfire_virtual_creation.lock().await;
+            self.retry_wayfire_portal_cleanup().await;
+            if std::env::var_os("PICO_WAYFIRE_EXPERIMENTAL_VIRTUAL").as_deref()
+                == Some(std::ffi::OsStr::new("1"))
+            {
+                return self
+                    .create_experimental_wayfire_virtual(display_id, width, height)
+                    .await;
+            }
             let registry = self.wayfire_output_registry().await?;
             let (output, info) =
                 HeadlessOutput::create(registry, display_id.clone(), width, height).await?;
@@ -242,6 +294,7 @@ impl VirtualDisplayManager {
                     session: None,
                     hyprland_output: None,
                     wayfire_output: Some(output),
+                    wayfire_portal_output: None,
                 },
             );
             return Ok((info, None));
@@ -303,6 +356,7 @@ impl VirtualDisplayManager {
                     session: None,
                     hyprland_output: Some(output_name),
                     wayfire_output: None,
+                    wayfire_portal_output: None,
                 },
             );
             return Ok((info, None));
@@ -345,6 +399,7 @@ impl VirtualDisplayManager {
                         session: Some(Arc::new(session)),
                         hyprland_output: None,
                         wayfire_output: None,
+                        wayfire_portal_output: None,
                     },
                 );
                 Ok((info, Some(node_id)))
@@ -707,6 +762,164 @@ impl VirtualDisplayManager {
         })
     }
 
+    /// Use the experimental Wayfire VIRTUAL source that returns the output name as the stream ID.
+    async fn create_experimental_wayfire_virtual(
+        &self,
+        display_id: String,
+        width: u32,
+        height: u32,
+    ) -> Result<(DisplayInfo, Option<u32>)> {
+        let deadline = tokio::time::Instant::now() + wayfire::CHOOSER_TIMEOUT;
+        let proxy = tokio::time::timeout_at(deadline, async {
+            let proxy = Screencast::new().await?;
+            anyhow::ensure!(
+                proxy.available_source_types().await?.contains(SourceType::VIRTUAL),
+                "experimental Wayfire virtual displays require VIRTUAL support in the ScreenCast backend"
+            );
+            Ok::<_, anyhow::Error>(proxy)
+        })
+        .await
+        .context("waiting for the Wayfire ScreenCast portal")??;
+        let registry = self.wayfire_output_registry().await?;
+        let _layout_guard = registry.lock_layout().await;
+        let layout = wayfire::PortalLayout::capture(&registry).await?;
+        let token_path =
+            restore_token_path().map(|p| p.with_file_name("wayfire_virtual_restore_token"));
+        let token = token_path
+            .as_deref()
+            .and_then(|path| std::fs::read_to_string(path).ok())
+            .filter(|token| !token.trim().is_empty());
+        // A rejected restore token can still open the chooser.
+        let _guard = self.portal_dialog(true);
+        let session = Arc::new(
+            tokio::time::timeout_at(
+                deadline,
+                proxy.create_session(CreateSessionOptions::default()),
+            )
+            .await
+            .context("creating the Wayfire virtual ScreenCast session")??,
+        );
+        let mut portal_output = None;
+        let result = tokio::time::timeout_at(deadline, async {
+            proxy
+                .select_sources(
+                    &session,
+                    SelectSourcesOptions::default()
+                        .set_sources(SourceType::VIRTUAL)
+                        .set_cursor_mode(CursorMode::EMBEDDED)
+                        .set_multiple(false)
+                        .set_restore_token(token.as_deref().map(str::trim))
+                        .set_persist_mode(PersistMode::ExplicitlyRevoked),
+                )
+                .await?
+                .response()?;
+            let streams = proxy
+                .start(&session, None, StartCastOptions::default())
+                .await?
+                .response()?;
+            let [stream] = streams.streams() else {
+                anyhow::bail!("expected one Wayfire virtual stream");
+            };
+            let name = stream
+                .id()
+                .filter(|id| !id.is_empty())
+                .context("patched backend did not report the output name")?;
+            portal_output = Some(WayfirePortalOutput::Named(name.to_owned()));
+            let output = layout
+                .identify_portal_output(&registry, name)
+                .await?
+                .context("patched Wayfire portal did not identify a new compositor output")?;
+            portal_output = Some(WayfirePortalOutput::Identified(output.clone()));
+            output.record()?;
+            anyhow::ensure!(
+                stream.source_type() == Some(SourceType::VIRTUAL),
+                "expected a virtual source"
+            );
+            let node_id = stream.pipe_wire_node_id();
+            anyhow::ensure!(node_id != 0, "Wayfire portal returned no PipeWire node");
+            let (width, height) = stream.size().unwrap_or((width as i32, height as i32));
+            let resolution = Resolution {
+                width: width.max(320) as f32,
+                height: height.max(240) as f32,
+                scale: 1.0,
+            };
+            let mut info = DisplayInfo {
+                display_id: display_id.clone(),
+                display_type: DisplayType::KDisplayTypePicoVirtual as i32,
+                display_name: name.to_owned(),
+                // The Wayfire headless output mode is 60 Hz.
+                refresh_rate_khz: 60_000,
+                connected: true,
+                capturable: Some(true),
+                current_resolution: Some(resolution.clone()),
+                resolution_list: vec![resolution],
+                ..Default::default()
+            };
+            layout.place_portal_output(&output, &mut info).await?;
+            if let (Some(path), Some(token)) = (token_path.as_deref(), streams.restore_token())
+                && let Err(error) = save_wayfire_virtual_token(path, token)
+            {
+                warn!(%error, "could not save the experimental Wayfire restore token");
+            }
+            Ok((info, node_id, output))
+        })
+        .await
+        .context("setting up the Wayfire virtual display")
+        .and_then(|result| result);
+        match result {
+            Ok((info, node_id, output)) => {
+                self.inner.lock().await.insert(
+                    display_id.clone(),
+                    ActiveVirtualDisplay {
+                        display_id,
+                        pipewire_node_id: node_id,
+                        info: info.clone(),
+                        proxy: Some(Arc::new(proxy)),
+                        session: Some(session),
+                        hyprland_output: None,
+                        wayfire_output: None,
+                        wayfire_portal_output: Some(output),
+                    },
+                );
+                Ok((info, Some(node_id)))
+            }
+            Err(error) => {
+                let cleanup = WayfirePortalCleanup {
+                    registry: registry.clone(),
+                    session: Some(session),
+                    output: portal_output,
+                    layout: Some(layout),
+                };
+                if self
+                    .finish_wayfire_portal_cleanup(&display_id, cleanup)
+                    .await
+                {
+                    self.schedule_wayfire_portal_cleanup();
+                }
+                Err(error)
+            }
+        }
+    }
+
+    async fn close_experimental_session(session: &Session<Screencast>) -> bool {
+        match tokio::time::timeout(Duration::from_secs(3), session.close()).await {
+            Ok(Ok(())) => return true,
+            // A timed-out Close can finish before the retry reaches the portal.
+            Ok(Err(ashpd::Error::Zbus(zbus::Error::MethodError(name, _, _))))
+                if matches!(
+                    name.as_str(),
+                    "org.freedesktop.DBus.Error.UnknownObject"
+                        | "org.freedesktop.DBus.Error.UnknownMethod"
+                ) =>
+            {
+                return true;
+            }
+            Ok(Err(e)) => warn!(%e, "could not close the Wayfire virtual ScreenCast session"),
+            Err(_) => warn!("timed out closing the Wayfire virtual ScreenCast session"),
+        }
+        false
+    }
+
     async fn try_create_portal_virtual(
         &self,
         display_id: &str,
@@ -786,12 +999,21 @@ impl VirtualDisplayManager {
     /// Close the ScreenCast session and remove any compositor output owned by the client.
     pub async fn close_virtual_display(&self, display_id: &str) -> bool {
         let _layout_update = self.wayfire_virtual_creation.lock().await;
-        let Some(mut display) = self.inner.lock().await.remove(display_id) else {
+        let display = self.inner.lock().await.remove(display_id);
+        let Some(mut display) = display else {
+            let pending = self
+                .pending_wayfire_portal_cleanup
+                .lock()
+                .await
+                .remove(display_id);
+            if let Some(cleanup) = pending {
+                self.retry_one_wayfire_portal_cleanup(display_id, cleanup)
+                    .await;
+                return true;
+            }
             return false;
         };
-        if let Some(session) = display.session.take() {
-            let _ = session.close().await;
-        }
+        self.close_virtual_portal(&mut display).await;
         if let Some(output) = display.wayfire_output.take()
             && let Err(e) = output.close().await
         {
@@ -803,6 +1025,117 @@ impl VirtualDisplayManager {
         }
         info!(id = %display_id, "closed virtual display");
         true
+    }
+
+    async fn close_virtual_portal(&self, display: &mut ActiveVirtualDisplay) {
+        let session = display.session.take();
+        if let Some(output) = display.wayfire_portal_output.take() {
+            let cleanup = WayfirePortalCleanup {
+                registry: output.registry().clone(),
+                session,
+                output: Some(WayfirePortalOutput::Identified(output)),
+                layout: None,
+            };
+            if self
+                .retry_one_wayfire_portal_cleanup(&display.display_id, cleanup)
+                .await
+            {
+                self.schedule_wayfire_portal_cleanup();
+            }
+        } else if let Some(session) = session {
+            let _ = session.close().await;
+        }
+    }
+
+    /// Run with the compositor layout lock held. Return whether work remains queued.
+    async fn finish_wayfire_portal_cleanup(
+        &self,
+        display_id: &str,
+        mut cleanup: WayfirePortalCleanup,
+    ) -> bool {
+        if cleanup.registry.was_replaced() {
+            cleanup.output = None;
+            cleanup.layout = None;
+        }
+        if cleanup.layout.is_none() && cleanup.output.is_some() {
+            match wayfire::PortalLayout::capture(&cleanup.registry).await {
+                Ok(layout) => cleanup.layout = Some(layout),
+                Err(error) => {
+                    warn!(id = display_id, %error, "could not capture the Wayfire layout before cleanup");
+                }
+            }
+        }
+
+        let closed = if let Some(session) = &cleanup.session {
+            Self::close_experimental_session(session).await
+        } else {
+            false
+        };
+        if closed {
+            cleanup.session = None;
+        }
+
+        let mut restored = true;
+        if let Some(layout) = &cleanup.layout {
+            if let Some(WayfirePortalOutput::Named(name)) = &cleanup.output {
+                match layout.identify_portal_output(&cleanup.registry, name).await {
+                    Ok(output) => cleanup.output = output.map(WayfirePortalOutput::Identified),
+                    Err(error) => {
+                        warn!(id = display_id, %error, "could not identify the Wayfire output during cleanup")
+                    }
+                }
+            }
+            if let Some(WayfirePortalOutput::Identified(output)) = &cleanup.output {
+                match output.remove_portal_output(closed).await {
+                    Ok(()) => cleanup.output = None,
+                    Err(error) => {
+                        warn!(id = display_id, %error, "could not remove the Wayfire portal output")
+                    }
+                }
+            }
+            // A later session close or output removal can move other outputs again. Keep
+            // the original snapshot for those retries even if this restoration succeeds.
+            if let Err(error) = layout.restore(&cleanup.registry).await {
+                warn!(id = display_id, %error, "could not restore the Wayfire output layout");
+                restored = false;
+            }
+        }
+
+        if cleanup.session.is_none() && cleanup.output.is_none() && restored {
+            return false;
+        }
+        self.pending_wayfire_portal_cleanup
+            .lock()
+            .await
+            .insert(display_id.to_owned(), cleanup);
+        true
+    }
+
+    async fn retry_one_wayfire_portal_cleanup(
+        &self,
+        display_id: &str,
+        cleanup: WayfirePortalCleanup,
+    ) -> bool {
+        let registry = cleanup.registry.clone();
+        let _layout_guard = registry.lock_layout().await;
+        self.finish_wayfire_portal_cleanup(display_id, cleanup)
+            .await
+    }
+
+    fn schedule_wayfire_portal_cleanup(&self) {
+        let manager = self.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            let _creation = manager.wayfire_virtual_creation.lock().await;
+            manager.retry_wayfire_portal_cleanup().await;
+        });
+    }
+
+    async fn retry_wayfire_portal_cleanup(&self) {
+        let pending = std::mem::take(&mut *self.pending_wayfire_portal_cleanup.lock().await);
+        for (id, cleanup) in pending {
+            self.retry_one_wayfire_portal_cleanup(&id, cleanup).await;
+        }
     }
 
     /// Look up the PipeWire node ID for an active virtual or physical portal display.
@@ -851,16 +1184,17 @@ impl VirtualDisplayManager {
     /// virtual or physical display so each `gst-launch-1.0 pipewiresrc` process has its own
     /// independent PipeWire client connection (safe for multi-display & IDR restarts!).
     pub async fn open_pipewire_source(&self, display_id: &str) -> Option<PipeWireSource> {
-        let wayfire_monitor = self.uses_wayfire_monitor(display_id).await;
-        self.open_pipewire_source_for_stream(display_id, wayfire_monitor)
+        let wayfire_capture = self.wayfire_capture(display_id).await;
+        self.open_pipewire_source_for_stream(display_id, wayfire_capture)
             .await
     }
 
     pub(super) async fn open_pipewire_source_for_stream(
         &self,
         display_id: &str,
-        wayfire_monitor: bool,
+        wayfire_capture: Option<WayfireCapture>,
     ) -> Option<PipeWireSource> {
+        let wayfire_monitor = wayfire_capture == Some(WayfireCapture::Monitor);
         for attempt in 0..2 {
             if wayfire_monitor && let Err(error) = self.ensure_wayfire_capture(display_id).await {
                 warn!(display = %display_id, "Wayfire virtual output sharing failed: {error:#}");
@@ -878,7 +1212,11 @@ impl VirtualDisplayManager {
                             ((r.height.round() as u32) & !1).max(240),
                         )
                     });
-                    Some((v.pipewire_node_id, size, v.proxy.clone().zip(v.session.clone())))
+                    Some((
+                        v.pipewire_node_id,
+                        size,
+                        v.proxy.clone().zip(v.session.clone()),
+                    ))
                 })
             };
             let Some((node_id, capture_size, portal)) = virtual_source else {
@@ -891,11 +1229,12 @@ impl VirtualDisplayManager {
                     .ok(),
                 None => None,
             };
-            if wayfire_monitor && pw_fd.is_none() {
-                if attempt == 0 {
+            if wayfire_capture.is_some() && pw_fd.is_none() {
+                if wayfire_monitor && attempt == 0 {
                     self.invalidate_wayfire_capture(display_id, node_id).await;
                     continue;
                 }
+                warn!(display = %display_id, "Wayfire virtual display's ScreenCast remote is unavailable");
                 return None;
             }
             return Some(PipeWireSource {
@@ -906,7 +1245,7 @@ impl VirtualDisplayManager {
                 capture_size,
             });
         }
-        if wayfire_monitor {
+        if wayfire_capture.is_some() {
             return None;
         }
         for attempt in 0..2 {
@@ -1031,6 +1370,7 @@ impl VirtualDisplayManager {
     /// Close all active virtual displays and their Wayland ScreenCast portal sessions.
     pub async fn close_all(&self) {
         let _layout_update = self.wayfire_virtual_creation.lock().await;
+        self.retry_wayfire_portal_cleanup().await;
         if let Some(phys) = self.physical.lock().await.take() {
             let _ = phys.session.close().await;
             info!("closed physical monitor ScreenCast portal session");
@@ -1045,9 +1385,7 @@ impl VirtualDisplayManager {
             {
                 warn!(id = %v.display_id, "failed to close Wayfire virtual display: {e:#}");
             }
-            if let Some(sess) = v.session.take() {
-                let _ = sess.close().await;
-            }
+            self.close_virtual_portal(&mut v).await;
             if let Some(name) = v.hyprland_output.take() {
                 hyprland::remove_headless_output(&name);
             }
@@ -1076,7 +1414,8 @@ impl VirtualDisplayManager {
         let mut virtual_displays: Vec<_> = active.values_mut().collect();
         virtual_displays.sort_unstable_by(|a, b| a.display_id.cmp(&b.display_id));
         for v in virtual_displays {
-            if v.wayfire_output.is_some()
+            let wayfire_output = v.wayfire_output.is_some() || v.wayfire_portal_output.is_some();
+            if wayfire_output
                 && let Some(output) = displays
                     .iter()
                     .find(|d| d.display_name == v.info.display_name)
@@ -1084,28 +1423,39 @@ impl VirtualDisplayManager {
                 v.info.origin_x = output.origin_x;
                 v.info.origin_y = output.origin_y;
             }
-            if v.wayfire_output.is_none() && displays.iter().any(|d| d.display_id == v.display_id) {
+            if !wayfire_output && displays.iter().any(|d| d.display_id == v.display_id) {
                 continue;
             }
             displays.retain(|d| {
                 d.display_id != v.display_id
-                    && (v.wayfire_output.is_none() || d.display_name != v.info.display_name)
+                    && (!wayfire_output || d.display_name != v.info.display_name)
             });
             displays.push(v.info.clone());
         }
         // A best-effort destroy can fail. Keep our recorded outputs out of the physical list.
         displays.retain(|display| {
             display.display_type == DisplayType::KDisplayTypePicoVirtual as i32
-                || !leftovers.iter().any(|(_, name)| *name == display.display_name)
+                || !leftovers
+                    .iter()
+                    .any(|(_, name)| *name == display.display_name)
         });
     }
 
     pub async fn uses_wayfire_monitor(&self, display_id: &str) -> bool {
-        self.inner
-            .lock()
-            .await
-            .get(display_id)
-            .is_some_and(|display| display.wayfire_output.is_some())
+        self.wayfire_capture(display_id).await == Some(WayfireCapture::Monitor)
+    }
+
+    pub(super) async fn wayfire_capture(&self, display_id: &str) -> Option<WayfireCapture> {
+        self.inner.lock().await.get(display_id).and_then(|display| {
+            if display.wayfire_portal_output.is_some() {
+                Some(WayfireCapture::Virtual)
+            } else {
+                display
+                    .wayfire_output
+                    .as_ref()
+                    .map(|_| WayfireCapture::Monitor)
+            }
+        })
     }
 
     pub async fn invalidate_wayfire_capture(&self, display_id: &str, node_id: u32) {
@@ -1262,6 +1612,7 @@ mod wayfire_monitor_tests {
                 session: None,
                 hyprland_output: None,
                 wayfire_output: Some(wayfire::test_output(name)),
+                wayfire_portal_output: None,
             },
         );
 
